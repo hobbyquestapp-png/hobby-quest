@@ -76,6 +76,41 @@ function anoDe(data: string | undefined | null): number | null {
   return m ? parseInt(m[1]) : null;
 }
 
+
+// ---------- tradução automática de sinopse (EN -> pt-BR) ----------
+// Rota gratuita sem chave; se falhar, mantém o texto original.
+// A sinopse traduzida fica salva na obra quando ela é registrada (cache).
+async function traduzirTexto(texto: string | null): Promise<string | null> {
+  if (!texto) return texto;
+  try {
+    const partes: string[] = [];
+    let atual = "";
+    for (const frase of texto.split(/(?<=[.!?])\s+/)) {
+      if ((atual + " " + frase).length > 1200 && atual) {
+        partes.push(atual);
+        atual = frase;
+      } else {
+        atual = atual ? atual + " " + frase : frase;
+      }
+    }
+    if (atual) partes.push(atual);
+    const traduzidas: string[] = [];
+    for (const parte of partes.slice(0, 4)) {
+      const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=pt-BR&dt=t&q=" +
+        encodeURIComponent(parte);
+      const r = await fetch(url, { headers: { "User-Agent": "HobbyQuest/1.0" } });
+      if (!r.ok) return texto;
+      const d = await r.json();
+      const t = (d?.[0] ?? []).map((seg: any) => seg?.[0] ?? "").join("");
+      if (!t) return texto;
+      traduzidas.push(t);
+    }
+    return traduzidas.join(" ");
+  } catch {
+    return texto;
+  }
+}
+
 // ---------- TMDB (filmes e séries) ----------
 const TMDB = "https://api.themoviedb.org/3";
 function tmdbKey(): string {
@@ -281,7 +316,7 @@ async function detalhesJogo(externoId: string) {
     titulo_original: g.name ?? "",
     ano: anoDe(g.released),
     generos: traduzGeneros((g.genres ?? []).map((x: any) => x.name)),
-    sinopse: g.description_raw || null,
+    sinopse: await traduzirTexto(g.description_raw || null),
     capa: g.background_image || null,
     detalhe: g.metacritic ? `Metacritic ${g.metacritic}` : null,
     criador: (g.developers ?? []).map((x: any) => x.name).join(", ") || null,
@@ -317,6 +352,35 @@ async function buscarHqs(termo: string) {
   }));
 }
 
+
+
+async function detalhesHq(externoId: string) {
+  const key = Deno.env.get("COMIC_VINE_API_KEY");
+  if (!key) throw new Error("COMIC_VINE_API_KEY não configurada");
+  const d = await getJson(
+    `https://comicvine.gamespot.com/api/volume/4050-${externoId}/?api_key=${key}&format=json&field_list=id,name,start_year,deck,description,image,publisher,count_of_issues`,
+  );
+  const v = d.results ?? {};
+  const texto = (v.description ?? v.deck ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return {
+    id: `comicvine-hq-${v.id}`,
+    fonte: "comicvine",
+    externo_id: String(v.id),
+    categoria: "hq",
+    titulo_pt: v.name ?? "",
+    titulo_original: v.name ?? "",
+    ano: v.start_year ? parseInt(v.start_year) : null,
+    generos: [],
+    sinopse: await traduzirTexto(texto || null),
+    capa: v.image?.medium_url ?? v.image?.small_url ?? null,
+    detalhe: v.publisher?.name || null,
+    criador: null,
+    temporadas: null, episodios: null,
+    volumes: 1,
+    capitulos: v.count_of_issues || null,
+    paginas: null, plataformas: [],
+  };
+}
 
 // ---------- Animes (híbrido: TMDB pt-BR + gêneros do MyAnimeList) ----------
 async function buscarAnimes(termo: string) {
@@ -397,6 +461,7 @@ async function detalhesManga(externoId: string) {
     capitulos: n.num_chapters || null,
     paginas: null, plataformas: [],
   };
+  obra.sinopse = await traduzirTexto(obra.sinopse);
   if (!obra.volumes || !obra.capitulos) {
     const md = await capitulosMangaDex(n.title);
     obra.volumes = obra.volumes ?? md.volumes;
@@ -434,6 +499,9 @@ Deno.serve(async (req) => {
       }
       if (categoria === "jogo") {
         return json({ obra: await detalhesJogo(externo_id) });
+      }
+      if (categoria === "hq") {
+        return json({ obra: await detalhesHq(externo_id) });
       }
       return json({ erro: "detalhes não necessários para esta categoria" }, 400);
     }
